@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFileSync, spawn } from 'node:child_process';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -9,27 +9,65 @@ const __dirname = path.dirname(__filename);
 const MCP_URL = 'http://127.0.0.1:8787/mcp';
 const HEALTH_URL = 'http://127.0.0.1:8787/health';
 const VBS_PATH = path.join(__dirname, 'start-hidden.vbs');
+const SERVER_PATH = path.join(__dirname, 'server.mjs');
 
 async function ensureDaemon() {
   try {
-    const r = await fetch(HEALTH_URL, { signal: AbortSignal.timeout(1200) });
+    const r = await fetch(HEALTH_URL, { signal: AbortSignal.timeout(800) });
     if (r.ok) return;
   } catch {}
 
   try {
-    const child = spawn('wscript.exe', [VBS_PATH], {
-      cwd: __dirname,
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true
-    });
-    child.unref();
+    if (process.platform === 'win32') {
+      const ocExe =
+        process.env.OPENCODE_CLI_PATH ||
+        path.join(
+          process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '', 'AppData', 'Local'),
+          'Programs',
+          'ai.opencode.desktop',
+          'resources',
+          'opencode-cli.exe'
+        );
+      const serverUrl = pathToFileURL(SERVER_PATH).href;
+      const cmdLine = fs.existsSync(ocExe)
+        ? `cmd.exe /c "set BUN_BE_BUN=1&& "${ocExe}" -e "import('${serverUrl}')""`
+        : `cmd.exe /c ""${process.execPath}" "${SERVER_PATH}""`;
+      try {
+        const ps = [
+          `$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }`,
+          `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${cmdLine.replace(/'/g, "''")}'; CurrentDirectory = '${__dirname.replace(/'/g, "''")}'; ProcessStartupInformation = $si } | Out-Null`
+        ].join('; ');
+        const encoded = Buffer.from(ps, 'utf16le').toString('base64');
+        execFileSync('powershell.exe', ['-NoProfile', '-EncodedCommand', encoded], {
+          stdio: 'ignore',
+          windowsHide: true
+        });
+      } catch {
+        if (fs.existsSync(VBS_PATH)) {
+          const child = spawn('wscript.exe', [VBS_PATH], {
+            cwd: __dirname,
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true
+          });
+          child.unref();
+        }
+      }
+    } else {
+      const child = spawn(process.execPath, [SERVER_PATH], {
+        cwd: __dirname,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.unref();
+    }
   } catch {}
 
-  for (let i = 0; i < 25; i++) {
-    await new Promise(r => setTimeout(r, 200));
+  for (let i = 0; i < 65; i++) {
+    await new Promise(r => setTimeout(r, 150));
     try {
-      const r = await fetch(HEALTH_URL, { signal: AbortSignal.timeout(1000) });
+      const r = await fetch(HEALTH_URL, { signal: AbortSignal.timeout(600) });
       if (r.ok) return;
     } catch {}
   }

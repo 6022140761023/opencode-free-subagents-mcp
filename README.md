@@ -10,8 +10,9 @@
 
 ## 核心特性
 
-1. **单一后台服务，多端共用**
-   - 同时提供 OpenAI 兼容接口（`/v1/models`、`/v1/chat/completions`、`/v1/responses`）与 Streamable HTTP MCP 接口（`/mcp`），以及支持按需静默拉起后台守护进程的 Stdio MCP 桥（`mcp-server.mjs`）。
+1. **单一后台服务 + 按首次请求懒加载自启**
+   - 同时提供 OpenAI 兼容接口（`/v1/models`、`/v1/chat/completions`、`/v1/responses`）与 Streamable HTTP MCP 接口（`/mcp`），以及 Stdio MCP 桥（`mcp-server.mjs`）。
+   - **默认采用“按首次请求拉起 + 空闲自动休眠”模式**：各 Agent 启动并握手（`initialize` / `tools/list`）时**不会**提前启动后台进程，零常驻内存占用；当你真正发送**第一次**子代理/模型调用请求（`tools/call` 或 `cli-subagent.mjs`）时自动静默拉起本地反代，连续空闲 `30` 分钟（可通过 `idleShutdownMinutes` 配置，设为 `0` 即常驻）后自动退出休眠。
 2. **动态现役模型追踪与自动组队**
    - 支持通过 `POST /v1/models/refresh` 同步上游最新免费模型列表，自动剔除已下线（`deprecated`）模型。
    - 当客户端省略 `model` 或向 `parallel_subagents` 仅传入 `prompt` 时，后端自动从现役池中挑出当前旗舰、敏捷编码、中文/摘要 3 席团队并行会诊，上游模型轮换时无需改动各个客户端插件。
@@ -65,19 +66,16 @@ cd opencode-free-subagents-mcp
 # 可选：按需复制配置文件模板
 cp config.example.json config.json
 
-# 启动后台常驻服务（Windows）
-node manage.mjs start
+# （推荐）按需懒加载模式：无需任何手动启动或开机自启！
+# 在 Antigravity / Kimi / Codex / DeepSeek 中直接调用任意子代理工具，首次请求会自动后台拉起反代。
 
-# 查看运行状态与已同步模型数量
-node manage.mjs status
-```
-
-常用运维命令：
-
-```bash
+# 如需手动管理后台常驻状态，也可使用以下命令：
+node manage.mjs status             # 查看当前运行、休眠及开机自启状态
+node manage.mjs start              # 手动提前启动后台反代
 node manage.mjs restart            # 重启后台服务
-node manage.mjs stop               # 停止后台服务
-node manage.mjs install-autostart  # 注册 Windows 开机后台静默自启
+node manage.mjs stop               # 立即停止后台服务
+node manage.mjs install-autostart  # （可选）改为 Windows 开机后台常驻自启
+node manage.mjs uninstall-autostart
 ```
 
 刷新上游最新可用免费模型目录：

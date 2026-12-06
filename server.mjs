@@ -29,7 +29,8 @@ const DEFAULT_CONFIG = {
   userAgent: 'opencode/latest/2.2.5/opencode',
   defaultModel: 'opencode/deepseek-v4.1-flash-free',
   enabledProviders: ['opencode'],
-  freeModelsOnly: true
+  freeModelsOnly: true,
+  idleShutdownMinutes: 30
 };
 
 function loadConfig() {
@@ -47,6 +48,11 @@ function loadConfig() {
 const config = loadConfig();
 const PORT = Number(process.env.PORT || config.port || 8787);
 const HOST = process.env.HOST || config.host || '127.0.0.1';
+const IDLE_SHUTDOWN_MINUTES = Number(
+  process.env.OPENCODE_IDLE_MINUTES ?? config.idleShutdownMinutes ?? 30
+);
+let activeRequests = 0;
+let lastActivityAt = Date.now();
 
 function log(level, msg, meta) {
   const ts = new Date().toISOString();
@@ -2056,9 +2062,24 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
+  const isHealth = req.method === 'GET' && (pathname === '/' || pathname === '/health' || pathname === '/v1/health');
+  if (!isHealth) {
+    lastActivityAt = Date.now();
+  }
+  activeRequests++;
+  let decremented = false;
+  const finishReq = () => {
+    if (!decremented) {
+      decremented = true;
+      activeRequests = Math.max(0, activeRequests - 1);
+      if (!isHealth) lastActivityAt = Date.now();
+    }
+  };
+  res.once('finish', finishReq);
+  res.once('close', finishReq);
 
   try {
-    if (req.method === 'GET' && (pathname === '/' || pathname === '/health' || pathname === '/v1/health')) {
+    if (isHealth) {
       const providers = {};
       for (const m of catalogModels) {
         providers[m.providerID] = (providers[m.providerID] || 0) + 1;
@@ -2067,6 +2088,8 @@ const server = http.createServer(async (req, res) => {
         status: 'ok',
         service: 'opencode-api-proxy',
         mode: 'pure-llm-openai-compatible',
+        startup_mode: IDLE_SHUTDOWN_MINUTES > 0 ? 'on-demand' : 'always-on',
+        idle_shutdown_minutes: IDLE_SHUTDOWN_MINUTES,
         base_url: `http://${HOST}:${PORT}/v1`,
         default_model: config.defaultModel,
         total_models: catalogModels.length,
@@ -2165,10 +2188,22 @@ server.on('error', (err) => {
 });
 
 server.listen(PORT, HOST, () => {
-  log('INFO', `OpenCode Local API Proxy listening on http://${HOST}:${PORT}/v1`);
+  log('INFO', `OpenCode Local API Proxy listening on http://${HOST}:${PORT}/v1 (idleShutdownMinutes=${IDLE_SHUTDOWN_MINUTES})`);
   // Trigger a non-blocking background refresh on startup
   refreshCatalogFromService().catch(() => {});
 });
+
+if (IDLE_SHUTDOWN_MINUTES > 0) {
+  const idleTimer = setInterval(() => {
+    if (activeRequests === 0 && Date.now() - lastActivityAt >= IDLE_SHUTDOWN_MINUTES * 60_000) {
+      log('INFO', `Idle timeout (${IDLE_SHUTDOWN_MINUTES}m) reached; sleeping cleanly until next on-demand request.`);
+      try { fs.unlinkSync(PID_PATH); } catch {}
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 1500).unref();
+    }
+  }, 60_000);
+  idleTimer.unref();
+}
 
 process.on('SIGINT', () => {
   try { fs.unlinkSync(PID_PATH); } catch {}
